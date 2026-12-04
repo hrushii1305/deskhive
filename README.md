@@ -169,4 +169,4 @@ The core (above) is built, tested, and deployed. Planned next:
 
 ---
 
-Built by [Hrushi](https://github.com/hrushii1305).
+Author [Hrushikesh Saini](https://github.com/hrushii1305).

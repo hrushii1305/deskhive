@@ -15,11 +15,28 @@ class Ticket(models.Model):
         ('medium', 'Medium'),
         ('high', 'High'),
     ]
+    # NEW: what kind of problem the ticket is about (set by the AI)
+    CATEGORY_CHOICES = [
+        ('technical', 'Technical'),
+        ('billing', 'Billing'),
+        ('account', 'Account'),
+        ('general', 'General'),
+    ]
+    # NEW: what happened with the AI step
+    AI_STATUS_CHOICES = [
+        ('pending', 'Pending'),            # created, AI not finished yet
+        ('done', 'Done'),                  # AI succeeded
+        ('needs_review', 'Needs review'),  # AI failed, a human must classify
+    ]
 
     title = models.CharField(max_length=255)
     description = models.TextField()
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='open')
     priority = models.CharField(max_length=20, choices=PRIORITY_CHOICES, default='medium')
+
+    # NEW
+    category = models.CharField(max_length=20, choices=CATEGORY_CHOICES, blank=True, default='')
+    ai_status = models.CharField(max_length=20, choices=AI_STATUS_CHOICES, default='pending')
 
     organization = models.ForeignKey(
         Organization,

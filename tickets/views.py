@@ -8,7 +8,7 @@ from .models import Ticket, Comment, TicketAuditLog, log_ticket_action
 from .services import get_least_loaded_agent
 from .serializers import TicketSerializer, CommentSerializer
 from accounts.permissions import IsApprovedMember
-from .tasks import send_ticket_created_email, send_ticket_assigned_email
+from .tasks import send_ticket_created_email, send_ticket_assigned_email, classify_ticket
 
 
 class TicketListCreateView(generics.ListCreateAPIView):
@@ -39,9 +39,13 @@ class TicketListCreateView(generics.ListCreateAPIView):
                 old_value='unassigned',
                 new_value=str(agent),
             )
-        send_ticket_created_email.delay(ticket.id)
+
+        # Queue background tasks only AFTER the ticket is committed to the database,
+        # so a fast worker can never look for a ticket that isn't saved yet.
+        transaction.on_commit(lambda: send_ticket_created_email.delay(ticket.id))
         if agent:
-            send_ticket_assigned_email.delay(ticket.id)
+            transaction.on_commit(lambda: send_ticket_assigned_email.delay(ticket.id))
+        transaction.on_commit(lambda: classify_ticket.delay(ticket.id))   # AI triage
 
 
 class TicketDetailView(generics.RetrieveUpdateDestroyAPIView):

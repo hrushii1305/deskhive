@@ -10,7 +10,7 @@ from pathlib import Path
 
 from django.core.management.base import BaseCommand
 
-from tickets.ai import AI_MODEL, classify_ticket_text
+from tickets.ai import classify_ticket_text, describe_provider
 
 # eval_triage.py -> commands -> management -> tickets
 CASES_FILE = Path(__file__).resolve().parents[2] / "evals" / "triage_cases.json"
@@ -29,8 +29,7 @@ class Command(BaseCommand):
             cases = cases[: options["limit"]]
 
         total = len(cases)
-        self.stdout.write(f"Model: {AI_MODEL} | cases: {total}\n")
-
+        self.stdout.write(f"Provider: {describe_provider()} | cases: {total}\n")
         category_ok = urgency_ok = both_ok = failed = 0
         start = time.perf_counter()
 

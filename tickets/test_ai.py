@@ -217,3 +217,27 @@ def test_backfill_retry_failed_only_with_flag(pending_ticket):
 
     pending_ticket.refresh_from_db()
     assert pending_ticket.ai_status == "done"
+    
+    
+# ---------- 5. Provider switch ----------
+
+def test_gemini_provider_parses_answer(monkeypatch):
+    """AI_PROVIDER=gemini -> uses the (fake) Gemini client, same Pydantic check."""
+    monkeypatch.setenv("AI_PROVIDER", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key-for-test")
+
+    with patch("tickets.ai.genai.Client") as fake_client_class:
+        fake_response = fake_client_class.return_value.models.generate_content.return_value
+        fake_response.text = '{"category": "account", "urgency": "low"}'
+        fake_response.usage_metadata.prompt_token_count = 10
+        fake_response.usage_metadata.candidates_token_count = 5
+
+        result = classify_ticket_text("Change my email", "New address please")
+
+    assert result == TicketTriage(category="account", urgency="low")
+
+
+def test_unknown_provider_returns_none(monkeypatch):
+    """A typo in AI_PROVIDER must not crash: ticket goes to needs_review."""
+    monkeypatch.setenv("AI_PROVIDER", "gemnii")
+    assert classify_ticket_text("Login broken", "Cannot sign in") is None

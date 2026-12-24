@@ -14,6 +14,9 @@ from organizations.models import Organization
 from tickets.ai import TicketTriage, classify_ticket_text
 from tickets.models import Ticket, TicketAuditLog
 from tickets.tasks import classify_ticket
+from io import StringIO
+
+from django.core.management import call_command
 
 
 # ---------- Fixtures (test data) ----------
@@ -169,3 +172,48 @@ def test_client_cannot_set_ai_fields(api_client, ai_customer):
     ticket = Ticket.objects.get(id=response.data["id"])
     assert ticket.ai_status == "pending"
     assert ticket.category == ""
+    
+@pytest.mark.django_db
+def test_backfill_triages_only_pending(pending_ticket, ai_org):
+    """Pending tickets get triaged; already-done tickets are left alone."""
+    Ticket.objects.create(
+        organization=ai_org, title="Old done ticket", description="x",
+        ai_status="done", category="general",
+    )
+    with patch("tickets.tasks.classify_ticket_text") as fake_ai:
+        fake_ai.return_value = TicketTriage(category="billing", urgency="high")
+        call_command("triage_old_tickets", stdout=StringIO())
+
+    pending_ticket.refresh_from_db()
+    assert pending_ticket.ai_status == "done"
+    assert fake_ai.call_count == 1          # only the pending one
+
+
+@pytest.mark.django_db
+def test_backfill_dry_run_changes_nothing(pending_ticket):
+    out = StringIO()
+    with patch("tickets.tasks.classify_ticket_text") as fake_ai:
+        call_command("triage_old_tickets", "--dry-run", stdout=out)
+
+    fake_ai.assert_not_called()
+    pending_ticket.refresh_from_db()
+    assert pending_ticket.ai_status == "pending"
+    assert "Found 1 ticket" in out.getvalue()
+
+
+@pytest.mark.django_db
+def test_backfill_retry_failed_only_with_flag(pending_ticket):
+    """needs_review tickets are skipped normally, retried with --retry-failed."""
+    pending_ticket.ai_status = "needs_review"
+    pending_ticket.save()
+
+    with patch("tickets.tasks.classify_ticket_text") as fake_ai:
+        fake_ai.return_value = TicketTriage(category="billing", urgency="high")
+
+        call_command("triage_old_tickets", stdout=StringIO())
+        fake_ai.assert_not_called()                     # without the flag: skipped
+
+        call_command("triage_old_tickets", "--retry-failed", stdout=StringIO())
+
+    pending_ticket.refresh_from_db()
+    assert pending_ticket.ai_status == "done"

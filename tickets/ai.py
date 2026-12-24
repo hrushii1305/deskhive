@@ -21,17 +21,28 @@ Read the ticket and decide its category and urgency.
 
 Categories:
 - technical: something is broken or showing errors, on ANY page, even billing pages
-- billing: charges, payments, refunds, invoices (when nothing is broken)
+- billing: charges, payments, refunds, invoices, plans and pricing
 - account: login, password, profile, adding or removing users
-- general: how-to questions and anything else
+- general: how-to questions, feedback, feature requests and anything else
+
+If a ticket fits more than one category, pick the ROOT CAUSE:
+ask "which team must act to fix it?". Example: access was blocked
+because a payment failed -> billing, because billing fixes the payment.
 
 Urgency:
-- high: the customer is blocked, something important is broken, or money was taken wrongly
-- medium: a real problem, but the customer can still work
-- low: questions, requests, nice-to-haves
+- high: the customer cannot work at all (cannot log in, team blocked),
+  a security problem, or money was taken wrongly
+- medium: something is broken, slow or wrong, but the customer can still work
+- low: questions, routine requests (invoices, documents, changes),
+  feedback and nice-to-haves
+
+If the customer has a workaround (another way to get the work done,
+or only some cases fail), it is NOT high, even if something crashes.
+
+A deadline days or weeks away does NOT make a ticket urgent.
+Judge urgency by the harm happening NOW.
 
 Reply in JSON."""
-
 
 def classify_ticket_text(title: str, description: str) -> TicketTriage | None:
     """

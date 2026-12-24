@@ -1,0 +1,25 @@
+[
+  {"title": "Dashboard won't load", "description": "Since this morning the dashboard shows a blank white page for our whole team. Nobody can work.", "category": "technical", "urgency": "high"},
+  {"title": "Export to CSV gives wrong dates", "description": "When I export tickets to CSV, every date is one day off. Not urgent, we fix them by hand.", "category": "technical", "urgency": "low"},
+  {"title": "Page crashes when uploading a file", "description": "Uploading a PDF bigger than 5 MB crashes the page. Smaller files work fine.", "category": "technical", "urgency": "medium"},
+  {"title": "Notification emails not arriving", "description": "None of our customers have received ticket emails since yesterday. They think we are ignoring them.", "category": "technical", "urgency": "high"},
+  {"title": "Search is slow", "description": "Searching tickets takes about 10 seconds. It still works, just slowly.", "category": "technical", "urgency": "medium"},
+
+  {"title": "Charged twice this month", "description": "My card was billed two times for the same plan. Please refund one payment.", "category": "billing", "urgency": "high"},
+  {"title": "Invoice with GST number", "description": "Can you send last month's invoice with our company GST number on it? Our accountant needs it next week.", "category": "billing", "urgency": "low"},
+  {"title": "How to upgrade to Pro", "description": "How do I move from the Basic plan to the Pro plan, and what will it cost?", "category": "billing", "urgency": "low"},
+  {"title": "Payment failed and account locked", "description": "Our card payment failed and now the whole account is locked. Our agents cannot reply to customers.", "category": "billing", "urgency": "high"},
+  {"title": "Charged after cancelling", "description": "We cancelled in March but were still charged for April and May. Please refund.", "category": "billing", "urgency": "high"},
+
+  {"title": "Password reset email never comes", "description": "I clicked forgot password three times but no email arrives. I can't log in.", "category": "account", "urgency": "high"},
+  {"title": "Invite a new agent", "description": "How do I add a new agent to our organization?", "category": "account", "urgency": "low"},
+  {"title": "Change my login email", "description": "I changed jobs and want my login email updated to my new address.", "category": "account", "urgency": "low"},
+  {"title": "Someone else logged into my account", "description": "I got a login alert from a city I have never been to, and my settings were changed.", "category": "account", "urgency": "high"},
+  {"title": "Please delete my account", "description": "We stopped using the product. Please close my account and remove my data.", "category": "account", "urgency": "low"},
+
+  {"title": "Is there a mobile app?", "description": "Do you have an Android app for agents?", "category": "general", "urgency": "low"},
+  {"title": "Thanks for the quick help", "description": "Just wanted to say thank you to Priya, she solved our issue really fast.", "category": "general", "urgency": "low"},
+  {"title": "Feature request: dark mode", "description": "Our agents work night shifts. A dark mode would be really nice.", "category": "general", "urgency": "low"},
+  {"title": "Support hours on holidays", "description": "Is your support team open on 25 December?", "category": "general", "urgency": "low"},
+  {"title": "Reseller partnership", "description": "We run an IT services company and want to resell your product. Who should we talk to?", "category": "general", "urgency": "low"}
+]

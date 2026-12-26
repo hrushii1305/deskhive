@@ -4,6 +4,8 @@ from django.conf import settings
 from .models import Ticket
 from datetime import timedelta
 from django.utils import timezone
+from tickets.ai import classify_ticket_text
+from tickets.models import Ticket, log_ticket_action
 
 
 @shared_task
@@ -82,3 +84,37 @@ def escalate_stale_tickets():
         count += 1
 
     return f"Escalated {count} ticket(s)"
+
+@shared_task
+def classify_ticket(ticket_id):
+    """Ask the AI to classify a ticket and save the result."""
+    try:
+        ticket = Ticket.objects.get(id=ticket_id)
+    except Ticket.DoesNotExist:
+        return f"Ticket {ticket_id} not found"
+
+    # Idempotency: only process tickets still waiting for the AI
+    if ticket.ai_status != 'pending':
+        return f"Ticket {ticket_id} already processed ({ticket.ai_status})"
+
+    result = classify_ticket_text(ticket.title, ticket.description)
+
+    # AI failed → a human must review it
+    if result is None:
+        ticket.ai_status = 'needs_review'
+        ticket.save(update_fields=['ai_status', 'updated_at'])
+        log_ticket_action(ticket, None, "ai_triage_failed")
+        return f"Ticket {ticket_id}: AI failed, marked needs_review"
+
+    # AI succeeded → save category + priority, and record it in the audit log
+    old_priority = ticket.priority
+    ticket.category = result.category
+    ticket.priority = result.urgency
+    ticket.ai_status = 'done'
+    ticket.save(update_fields=['category', 'priority', 'ai_status', 'updated_at'])
+    log_ticket_action(
+        ticket, None, "ai_triaged",
+        old_value=f"priority={old_priority}",
+        new_value=f"category={result.category}, priority={result.urgency}",
+    )
+    return f"Ticket {ticket_id}: {result.category}/{result.urgency}"

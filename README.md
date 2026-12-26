@@ -30,13 +30,14 @@ The platform supports full multi-role onboarding: organizations self-register (t
   - Agents *request* to join an existing organization and are created in a `pending` state; the org Owner approves or rejects, and an access guard blocks pending agents from any app data until approved. Roles are forced server-side to prevent privilege escalation, and approvals are tenant-scoped so an Owner can only approve agents in their own organization.
 - **Concurrency-safe ticket claiming** — agents claim unassigned tickets; a database transaction with `select_for_update()` (row-level locking) prevents two agents claiming the same ticket at once. The first request locks the row and assigns it; a competing request waits, sees it's taken, and is refused with HTTP 409.
 - **Automatic ticket assignment** — new tickets are auto-assigned to the least-loaded agent, found in a single query via a filtered `annotate(Count(...))` that counts each agent's active tickets (avoiding N+1 queries).
+- **AI ticket triage** — every new ticket is classified by an LLM (category + urgency) in a background Celery task, validated against a strict Pydantic schema, and saved with an audit-log entry. Runs on a local model (Ollama) in development and Gemini in production behind one provider switch; failures fall back to human review. See [AI Ticket Triage](#ai-ticket-triage).
 - **Immutable audit log** — every ticket state change (claim, auto-assignment, status change) is recorded in an append-only audit log capturing the actor, action, and old→new values. Entries are never modified or deleted.
 - **Asynchronous email notifications (Celery)** — ticket creation/assignment and agent join/approval events trigger background Celery tasks that send real emails (SMTP), so requests return immediately instead of blocking on delivery.
 - **Scheduled SLA escalation (Celery Beat)** — a scheduled task periodically finds stale (long-unresolved) tickets and escalates them.
 - **Real-time updates (WebSockets)** — Django Channels with a Redis channel layer pushes live ticket updates to connected clients over WebSockets. *(Runs locally; production deployment is on the roadmap.)*
 - **Full REST API** — complete CRUD for tickets plus a nested, security-hardened comment system.
 - **Interactive API docs** — auto-generated OpenAPI / Swagger UI (drf-spectacular).
-- **CI pipeline** — GitHub Actions runs the full test suite (21 tests) on every push.
+- **CI pipeline** — GitHub Actions runs the full test suite (36 tests) on every push.
 - **Styled web frontend** — a vanilla-JS UI: login, role-scoped ticket list, ticket detail with claim + comment thread, signup (role picker + org dropdown), pending-approval screen, owner approvals page, and role-aware navigation.
 
 ---
@@ -49,7 +50,7 @@ The platform supports full multi-role onboarding: organizations self-register (t
 |-------|---------|-------------------|
 | **Organization** | The tenant | Has many Members and Tickets |
 | **Member** | A person in an org (Owner/Agent/Customer), with a status (pending/approved/rejected) | Linked one-to-one to a Django auth User; belongs to an Organization |
-| **Ticket** | A support request | Belongs to an Organization; has an assigned Agent and a Customer requester |
+| **Ticket** | A support request, with an AI-set `category` and an `ai_status` (pending / done / needs_review) | Belongs to an Organization; has an assigned Agent and a Customer requester |
 | **Comment** | A message on a ticket | Belongs to a Ticket; written by a Member |
 | **TicketAuditLog** | An append-only record of a ticket state change | Belongs to a Ticket; references the acting Member |
 
@@ -69,6 +70,72 @@ The platform supports full multi-role onboarding: organizations self-register (t
 
 ---
 
+## AI Ticket Triage
+
+**Problem.** Every new ticket has to be read and sorted by a human before the right team picks it up. Urgent tickets (a whole team blocked, money taken wrongly) wait in the same queue as feature requests.
+
+**What it does.** When a ticket is created, a background task asks an LLM for its **category** (technical / billing / account / general) and **urgency** (low / medium / high), then saves the category, sets the priority, and records the change in the audit log. If the AI fails, the ticket is marked `needs_review` for a human.
+
+```
+POST /api/tickets/ ──► ticket saved (ai_status=pending) ──► 201 returned instantly
+        │ transaction.on_commit
+        ▼
+Celery worker: classify_ticket(id) ──► LLM ──► Pydantic check ──► category, priority, ai_status=done
+                                                     └── any failure ──► ai_status=needs_review
+```
+
+### Design decisions
+
+- **Async, after commit.** The task is queued with `transaction.on_commit`, so the request never waits for the model and the worker never looks for an uncommitted row. Tasks receive IDs, not objects.
+- **The AI is a helper, not a gatekeeper.** `classify_ticket_text` never raises: timeouts, provider errors and invalid answers all return `None`, which sends the ticket to human review. Ticket creation can't fail because of the AI.
+- **Strict output contract.** The model is guided with a JSON schema, and every answer is validated again with a Pydantic model using `Literal` values. An invented category is rejected, not saved.
+- **Idempotent.** The task only runs on `ai_status='pending'`, so re-runs and retries never double-charge the AI, overwrite a human's correction, or duplicate audit entries.
+- **Server-controlled fields.** `category` and `ai_status` are read-only in the API, so a client can't skip or fake the AI.
+- **One interface, swappable providers.** `AI_PROVIDER=ollama` (free local model) or `gemini` (production). Both return the same validated `TicketTriage`; tasks, tests and evals don't change.
+- **Retry only what can pass.** Gemini 5xx errors are retried with exponential backoff (2 s, 4 s); 4xx errors (bad key, quota) fail at once.
+- **Auditable.** Every AI decision is written to the append-only audit log with `actor=None` (system).
+
+### Measuring accuracy (evals)
+
+Unit tests mock the LLM and check *our* code. A separate eval command runs the **real** model on a labelled set of 20 tickets (5 per category, including ambiguous ones) and reports accuracy:
+
+```bash
+python manage.py eval_triage            # all cases
+python manage.py eval_triage --limit 5  # quick check
+```
+
+Prompt iterations on the dev set (local `qwen3.5:4b`):
+
+| Prompt | Category | Urgency | Both correct |
+|--------|----------|---------|--------------|
+| v1 — basic definitions | 95% | 80% | 75% |
+| v2 — root-cause rule, "slow" = medium, deadlines aren't urgency | 95% | 90% | 90% |
+| v3 — a workaround means not high | 100% | 100% | 100% |
+
+Each miss was reviewed (model wrong vs. label wrong) and fixed with a **general** rule, never a ticket-specific one, then all cases were re-run to catch regressions. These scores are on the set used for tuning; a held-out set is the next step for an unbiased number.
+
+### Backfill
+
+Tickets created before the feature existed stay `pending`. A management command triages them, reusing the same idempotent task:
+
+```bash
+python manage.py triage_old_tickets --dry-run       # show what would run
+python manage.py triage_old_tickets --limit 5       # first 5, in this process
+python manage.py triage_old_tickets --queue         # hand them to Celery
+python manage.py triage_old_tickets --retry-failed  # also retry needs_review
+```
+
+### Configuration
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `AI_PROVIDER` | `ollama` | `ollama` (local) or `gemini` |
+| `AI_MODEL` | `qwen3.5:4b` | Ollama model |
+| `GEMINI_API_KEY` | — | Required when `AI_PROVIDER=gemini` |
+| `GEMINI_MODEL` | `gemini-3.8-flash` | Gemini model |
+
+---
+
 ## Tech Stack
 
 - **Backend:** Python, Django 5.2, Django REST Framework
@@ -77,10 +144,11 @@ The platform supports full multi-role onboarding: organizations self-register (t
 - **Async tasks & scheduling:** Celery + Celery Beat (Redis broker)
 - **Real-time:** Django Channels + Redis channel layer
 - **Email:** SMTP (real delivery) via Celery, console backend in dev
-- **Server & static:** Gunicorn + WhiteNoise
+- **AI:** Ollama (local, `qwen3.5:4b`) / Google Gemini via `google-genai` (production), Pydantic structured output
+- **Server & static:** Daphne (ASGI) + WhiteNoise
 - **API docs:** drf-spectacular (OpenAPI / Swagger)
 - **CI:** GitHub Actions
-- **Testing:** pytest + pytest-django (21 tests)
+- **Testing:** pytest + pytest-django (36 tests, LLM mocked)
 - **Deployment:** Railway
 
 ---
@@ -132,6 +200,9 @@ pip install -r requirements.txt
 #   EMAIL_HOST_USER=your@gmail.com
 #   EMAIL_HOST_PASSWORD=your-app-password
 #   DEFAULT_FROM_EMAIL=DeskHive <your@gmail.com>
+#   # AI triage (defaults to a local Ollama model):
+#   AI_PROVIDER=ollama          # or gemini
+#   GEMINI_API_KEY=your-key     # only for gemini
 
 # Redis (for Celery + Channels), e.g. via Docker:
 docker run -d -p 6380:6379 --name deskhive-redis redis:7
@@ -146,6 +217,9 @@ python manage.py runserver
 # For async features, in separate terminals:
 celery -A deskhive worker --loglevel=info --pool=solo
 celery -A deskhive beat --loglevel=info
+
+# AI triage locally: install Ollama, then
+ollama pull qwen3.5:4b
 ```
 
 The app runs at `http://127.0.0.1:8000/` using SQLite locally. Production settings (Postgres, DEBUG off, allowed hosts, email) activate automatically via environment variables.
@@ -158,12 +232,28 @@ pytest
 
 Tests cover authentication, tenant isolation, RBAC, ticket claiming (200/409), the audit log, and the onboarding/approval workflow — including security cases (privilege-escalation guard, cross-org approval block, and the pending-agent access guard).
 
+AI triage tests replace the LLM with a mock (`unittest.mock.patch`), so they are instant, free and deterministic: success, failure → `needs_review`, idempotent re-runs, invalid model output, provider down, Gemini retry on 5xx, the backfill command, and the read-only API fields. A `conftest.py` fixture forces the local provider with no API key, so no test can call a real model.
+
+---
+
+## Deployment
+
+Railway runs two app services from this repo plus managed Postgres and Redis:
+
+| Service | Command |
+|---------|---------|
+| `web` | `python manage.py migrate && python manage.py collectstatic --noinput && daphne -b 0.0.0.0 -p $PORT deskhive.asgi:application` |
+| `worker` | `celery -A deskhive worker -B --loglevel=info --concurrency=2` (single replica; also runs Beat) |
+
+Pushing to `main` redeploys both; only `web` runs migrations.
+
 ---
 
 ## Roadmap
 
 The core (above) is built, tested, and deployed. Planned next:
 
+- **Held-out eval set** for an unbiased AI accuracy score, and agent feedback on AI decisions
 - **File attachments** via S3 pre-signed URLs
 - **WebSocket real-time in production** (Redis + ASGI server on the host)
 

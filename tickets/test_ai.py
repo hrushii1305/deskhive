@@ -241,3 +241,25 @@ def test_unknown_provider_returns_none(monkeypatch):
     """A typo in AI_PROVIDER must not crash: ticket goes to needs_review."""
     monkeypatch.setenv("AI_PROVIDER", "gemnii")
     assert classify_ticket_text("Login broken", "Cannot sign in") is None
+    
+def test_gemini_retries_on_server_error(monkeypatch):
+    """One 503, then success -> we still get an answer (and don't really sleep)."""
+    from google.genai import errors
+
+    monkeypatch.setenv("AI_PROVIDER", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key-for-test")
+
+    fake_response = type("FakeResponse", (), {})()   # a tiny empty object
+    fake_response.text = '{"category": "technical", "urgency": "high"}'
+    fake_response.usage_metadata = None
+
+    with patch("tickets.ai.genai.Client") as fake_client_class, \
+         patch("tickets.ai.time.sleep") as fake_sleep:
+        fake_client_class.return_value.models.generate_content.side_effect = [
+            errors.ServerError(503, {"error": {"code": 503, "message": "busy", "status": "UNAVAILABLE"}}),
+            fake_response,
+        ]
+        result = classify_ticket_text("Dashboard down", "Nobody can work")
+
+    assert result == TicketTriage(category="technical", urgency="high")
+    fake_sleep.assert_called_once_with(2)   # waited once, for 2 seconds

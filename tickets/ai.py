@@ -1,16 +1,18 @@
 import logging
 import os
+import time
 from typing import Literal
 
 import ollama
 from google import genai
-from google.genai import types
+from google.genai import errors, types
 from pydantic import BaseModel, ValidationError
 
 logger = logging.getLogger(__name__)
 
-AI_MODEL = os.getenv("AI_MODEL", "qwen3.5:4b")              # Ollama model (local)
+AI_MODEL = os.getenv("AI_MODEL", "qwen3.5:4b")                # Ollama model (local)
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")  # Gemini model (production)
+GEMINI_RETRIES = 3                                            # 1 try + 2 retries
 
 
 class TicketTriage(BaseModel):
@@ -87,16 +89,28 @@ def _ask_gemini(ticket_text: str):
         api_key=os.environ["GEMINI_API_KEY"],               # missing key -> error -> None
         http_options=types.HttpOptions(timeout=30_000),     # milliseconds
     )
-    response = client.models.generate_content(
-        model=GEMINI_MODEL,
-        contents=ticket_text,
-        config=types.GenerateContentConfig(
-            system_instruction=SYSTEM_PROMPT,
-            response_mime_type="application/json",
-            response_schema=TicketTriage,                   # guide the shape
-            temperature=0,
-        ),
+    config = types.GenerateContentConfig(
+        system_instruction=SYSTEM_PROMPT,
+        response_mime_type="application/json",
+        response_schema=TicketTriage,                       # guide the shape
+        temperature=0,
     )
+
+    for attempt in range(1, GEMINI_RETRIES + 1):
+        try:
+            response = client.models.generate_content(
+                model=GEMINI_MODEL, contents=ticket_text, config=config,
+            )
+            break                                           # success -> leave the loop
+        except errors.ServerError as exc:                   # 5xx: Google's side, may pass
+            if attempt == GEMINI_RETRIES:
+                raise                                       # give up -> outer except -> None
+            wait = 2 ** attempt                             # 2 s, then 4 s
+            logger.warning("Gemini %s (try %s/%s), retrying in %ss",
+                           exc.code, attempt, GEMINI_RETRIES, wait)
+            time.sleep(wait)
+        # 4xx (bad key, quota, bad request) is NOT caught here -> no retry
+
     usage = response.usage_metadata
     return (
         response.text or "",

@@ -13,16 +13,23 @@ django_asgi_app = get_asgi_application()
 
 from channels.routing import ProtocolTypeRouter, URLRouter
 from channels.auth import AuthMiddlewareStack
+from channels.security.websocket import AllowedHostsOriginValidator
 import tickets.routing
+from tickets.ws_auth import JWTQueryAuthMiddleware
 
 application = ProtocolTypeRouter({
     # Regular HTTP requests → normal Django (views, DRF, templates)
     "http": django_asgi_app,
 
-    # WebSocket connections → Channels, through auth, to our ticket routing
-    "websocket": AuthMiddlewareStack(
-        URLRouter(
-            tickets.routing.websocket_urlpatterns
+    # WebSocket connections → Channels:
+    #   1. only pages from our own domain (Origin must match ALLOWED_HOSTS)
+    #   2. session login (admin), then JWT from ?token= (our pages)
+    #   3. the consumer itself checks the organization
+    "websocket": AllowedHostsOriginValidator(
+        AuthMiddlewareStack(
+            JWTQueryAuthMiddleware(
+                URLRouter(tickets.routing.websocket_urlpatterns)
+            )
         )
     ),
 })

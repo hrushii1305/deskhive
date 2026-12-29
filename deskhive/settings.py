@@ -53,6 +53,12 @@ REST_FRAMEWORK = {
         'rest_framework_simplejwt.authentication.JWTAuthentication',
     ),
     'DEFAULT_SCHEMA_CLASS': 'drf_spectacular.openapi.AutoSchema',
+    # Rate limits for the public endpoints (per client IP), used by
+    # ScopedRateThrottle: slows down password guessing and signup spam.
+    'DEFAULT_THROTTLE_RATES': {
+        'login': '10/min',
+        'register': '20/hour',
+    },
 }
 
 
@@ -168,3 +174,5 @@ SPECTACULAR_SETTINGS = {
 if 'test' in sys.argv or 'pytest' in sys.modules:
     CELERY_TASK_ALWAYS_EAGER = True
     CELERY_TASK_EAGER_PROPAGATES = True
+    # Tests don't need a real Redis for WebSocket groups.
+    CHANNEL_LAYERS = {"default": {"BACKEND": "channels.layers.InMemoryChannelLayer"}}

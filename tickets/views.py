@@ -1,19 +1,25 @@
+import logging
+
 from django.db import transaction
 from rest_framework import generics, status
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
-from rest_framework.exceptions import NotFound
+from rest_framework.exceptions import NotFound, PermissionDenied
 from .models import Ticket, Comment, TicketAuditLog, log_ticket_action
 from .services import get_least_loaded_agent
+from .pagination import TicketPagination
 from .serializers import TicketSerializer, CommentSerializer
 from accounts.permissions import IsApprovedMember
 from .tasks import send_ticket_created_email, send_ticket_assigned_email, classify_ticket
+
+logger = logging.getLogger(__name__)
 
 
 class TicketListCreateView(generics.ListCreateAPIView):
     serializer_class = TicketSerializer
     permission_classes = [IsAuthenticated, IsApprovedMember]
+    pagination_class = TicketPagination
 
     def get_queryset(self):
         member = self.request.user.member
@@ -59,19 +65,49 @@ class TicketDetailView(generics.RetrieveUpdateDestroyAPIView):
             return org_tickets.filter(requester=member)
         return org_tickets
 
+    # Fields a customer may change on their own ticket. Status and priority
+    # belong to agents/owners (otherwise a customer could set "high" and jump
+    # the queue, overriding the AI and the agents).
+    CUSTOMER_EDITABLE_FIELDS = {'title', 'description'}
+
     def perform_update(self, serializer):
-        # Capture the old status BEFORE the update is applied.
+        member = self.request.user.member
+        if member.role == 'customer':
+            blocked = set(serializer.validated_data) - self.CUSTOMER_EDITABLE_FIELDS
+            if blocked:
+                raise PermissionDenied(
+                    f"Customers can't change: {', '.join(sorted(blocked))}."
+                )
+
+        # Capture the old values BEFORE the update is applied.
         old_status = serializer.instance.status
+        old_priority = serializer.instance.priority
         ticket = serializer.save()
-        # Only log if the status actually changed (no point logging open -> open).
+
+        # Only log real changes (no point logging open -> open).
         if old_status != ticket.status:
             log_ticket_action(
                 ticket=ticket,
-                actor=self.request.user.member,
+                actor=member,
                 action='status_changed',
                 old_value=old_status,
                 new_value=ticket.status,
             )
+        if old_priority != ticket.priority:
+            log_ticket_action(
+                ticket=ticket,
+                actor=member,
+                action='priority_changed',
+                old_value=old_priority,
+                new_value=ticket.priority,
+            )
+
+    def perform_destroy(self, instance):
+        # Deleting a ticket also deletes its comments and audit history
+        # (CASCADE), so only the organization owner may do it.
+        if self.request.user.member.role != 'owner':
+            raise PermissionDenied("Only the organization owner can delete tickets.")
+        instance.delete()
 
 
 class TicketClaimView(APIView):
@@ -167,16 +203,23 @@ class CommentListCreateView(generics.ListCreateAPIView):
         ticket = self.get_ticket()
         comment = serializer.save(ticket=ticket, author=self.request.user.member)
 
-        # Broadcast the new comment to everyone watching this ticket via WebSocket
-        from channels.layers import get_channel_layer
-        from asgiref.sync import async_to_sync
+        # Broadcast the new comment to everyone watching this ticket via WebSocket.
+        # on_commit: only once the comment is really saved.
+        # try/except: live updates are best-effort; if Redis is down the comment
+        # is still saved and the request still succeeds (no 500).
+        def broadcast():
+            from channels.layers import get_channel_layer
+            from asgiref.sync import async_to_sync
+            try:
+                async_to_sync(get_channel_layer().group_send)(
+                    f'ticket_{ticket.id}',
+                    {
+                        'type': 'comment_message',
+                        'author': str(comment.author),
+                        'body': comment.body,
+                    }
+                )
+            except Exception as exc:
+                logger.warning("Live comment broadcast failed: %s", exc)
 
-        channel_layer = get_channel_layer()
-        async_to_sync(channel_layer.group_send)(
-            f'ticket_{ticket.id}',
-            {
-                'type': 'comment_message',
-                'author': str(comment.author),
-                'body': comment.body,
-            }
-        )
+        transaction.on_commit(broadcast)

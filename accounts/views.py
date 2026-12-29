@@ -7,11 +7,22 @@ from .permissions import IsOwner
 from .models import Member
 from rest_framework.exceptions import NotFound
 from rest_framework.views import APIView
+from django.db import transaction
+from rest_framework.throttling import ScopedRateThrottle
+from rest_framework_simplejwt.views import TokenObtainPairView
+
+
+class ThrottledTokenObtainPairView(TokenObtainPairView):
+    """POST /api/token/ (login), limited to 10 tries a minute per IP."""
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'login'
 
 
 class RegisterView(generics.CreateAPIView):
     serializer_class = RegisterSerializer
     permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'register'
 
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
@@ -37,6 +48,8 @@ class CustomerRegisterView(generics.CreateAPIView):
     """
     serializer_class = CustomerRegisterSerializer
     permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'register'
 
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
@@ -62,6 +75,8 @@ class AgentJoinRequestView(generics.CreateAPIView):
     """
     serializer_class = AgentJoinRequestSerializer
     permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'register'
 
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
@@ -185,3 +200,52 @@ class MeView(generics.RetrieveAPIView):
 
     def get_object(self):
         return self.request.user.member
+
+
+class RemoveAgentView(APIView):
+    """
+    POST /api/members/<id>/remove/
+
+    Owner-only. Removes an agent from the owner's OWN organization without
+    deleting anything:
+      - status becomes 'removed', so IsApprovedMember blocks them at once
+        and they are never auto-assigned again;
+      - their unfinished tickets go back to the open, unassigned queue
+        (with an audit entry each) so another agent can claim them;
+      - past tickets, comments and audit history stay intact.
+    """
+    permission_classes = [IsAuthenticated, IsOwner]
+
+    def post(self, request, member_id):
+        from tickets.models import Ticket, log_ticket_action
+
+        owner = request.user.member
+        try:
+            # Tenant guard: only agents in the owner's own organization.
+            agent = Member.objects.get(
+                id=member_id,
+                organization=owner.organization,
+                role='agent',
+                status='approved',
+            )
+        except Member.DoesNotExist:
+            raise NotFound("Active agent not found in your organization.")
+
+        with transaction.atomic():
+            agent.status = 'removed'
+            agent.save(update_fields=['status'])
+
+            unfinished = Ticket.objects.filter(
+                assigned_to=agent, status__in=['open', 'in_progress'],
+            )
+            for ticket in unfinished:
+                ticket.assigned_to = None
+                ticket.status = 'open'
+                ticket.save(update_fields=['assigned_to', 'status', 'updated_at'])
+                log_ticket_action(ticket, owner, 'unassigned',
+                                  old_value=str(agent), new_value='unassigned')
+
+        return Response(
+            {"detail": f"{agent.name} removed.", "tickets_unassigned": len(unfinished)},
+            status=status.HTTP_200_OK,
+        )

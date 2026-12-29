@@ -23,6 +23,7 @@
     <button id="createBtn">Create ticket</button>
     <p id="message"></p>
 
+    <script src="{% static 'js/api.js' %}"></script>
     <script>
         const token = localStorage.getItem("access");
         if (!token) {
@@ -39,7 +40,7 @@
                 priority: document.getElementById("priority").value,
             };
 
-            const response = await fetch("/api/tickets/", {
+            const response = await authFetch("/api/tickets/", {
                 method: "POST",
                 headers: {
                     "Authorization": "Bearer " + token,

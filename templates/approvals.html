@@ -14,6 +14,7 @@
     <p id="message"></p>
     <ul id="pendingList"></ul>
 
+    <script src="{% static 'js/api.js' %}"></script>
     <script>
         const token = localStorage.getItem("access");
         if (!token) {
@@ -22,7 +23,7 @@
 
         // Load pending agent requests (owner-only endpoint)
         async function loadPending() {
-            const response = await fetch("/api/pending-agents/", {
+            const response = await authFetch("/api/pending-agents/", {
                 headers: { "Authorization": "Bearer " + token }
             });
 
@@ -65,7 +66,7 @@
 
         // Approve or reject an agent, then reload the list
         async function decide(agentId, action) {
-            const response = await fetch("/api/pending-agents/" + agentId + "/" + action + "/", {
+            const response = await authFetch("/api/pending-agents/" + agentId + "/" + action + "/", {
                 method: "POST",
                 headers: { "Authorization": "Bearer " + token }
             });

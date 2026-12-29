@@ -3,7 +3,7 @@
 Context for AI assistants (Claude Code and others) working in this repo.
 Read this first. Keep it updated at the end of every working session.
 
-_Last updated: 2026-12-26_
+_Last updated: 2026-12-29_
 
 ---
 
@@ -64,6 +64,10 @@ Notes:
 7. **Exactly one Celery Beat process.** Two Beats duplicate every scheduled task.
 8. **Concurrency:** ticket claiming uses `select_for_update()` inside `transaction.atomic()`; a second claim gets **409**.
 9. Secrets (`SECRET_KEY`, `DATABASE_URL`, API keys) come from environment variables / `.env`, never from code. `.env` is git-ignored.
+10. **WebSockets get the same checks as the API.** `tickets/ws_auth.py` reads `?token=` (SimpleJWT `AccessToken`); `TicketConsumer.connect` refuses anonymous users and anyone failing `can_view_ticket` (approved, same org, customers only their own). `AllowedHostsOriginValidator` refuses other domains. Never `accept()` without these.
+11. **Ticket edits:** customers may change only `title`/`description` (`CUSTOMER_EDITABLE_FIELDS`); only owners may DELETE (deleting cascades the audit log). Status and priority changes, Beat escalations and unassignments are all audit-logged.
+12. **Only `status='approved'` agents** can be auto-assigned. Removing an agent is a soft status change (`removed`) via `POST /api/members/<id>/remove/`; never delete members.
+13. **Frontend:** put user text in the page with `textContent`, never `innerHTML` (stored XSS → JWT theft from localStorage). Use `authFetch` from `static/js/api.js` for authenticated calls (refreshes an expired access token once).
 
 ## Ticket model (key fields)
 
@@ -142,6 +146,9 @@ Flow: ticket created → `classify_ticket.delay(id)` on commit → `classify_tic
 - Celery logs go to stderr, so Railway colours them red; read the level inside the line.
 
 ## Known gotchas
+- In tests, `force_authenticate(user=member.user)` may reuse a cached `user.member` with an old `status`. Load the user fresh (`User.objects.get(id=member.user_id)`) when a test changes the member's status.
+- The full suite (58 tests) takes ~2.5 min on Windows; rate-limit counters live in the cache, which the root `conftest.py` clears before every test.
+- Rate limits use the client IP; behind Railway's proxy DRF reads `X-Forwarded-For` (spoofable). Setting `NUM_PROXIES` correctly is a possible hardening step.
 
 - `DEBUG=False` hides tracebacks (blank 500s) — check logs / temporarily enable DEBUG locally.
 - `ALLOWED_HOSTS` needs `testserver` for DRF's test client.
@@ -160,3 +167,4 @@ Flow: ticket created → `classify_ticket.delay(id)` on commit → `classify_tic
 | 2026-12-24 | Step 7 done: eval command + 20 labelled cases. v1 75% → v2 90% → v3 100% both-correct (dev set). Fixed 2 wrong labels after review. A cold start caused one 120 s timeout → warm the model before evals. |
 | 2026-12-24 | Step 8: `triage_old_tickets` backfill + 3 tests; backfilled 12 old local tickets. |
 | 2026-12-26 | Step 9: `AI_PROVIDER` switch (Ollama/Gemini), Gemini 5xx retry + test, `tickets/conftest.py` env isolation, Procfile → single worker with `-B`, Railway `worker` service, merged `ai-triage` → `main` (cf88283), deployed; migration 0005 OK in prod. 36 tests. README AI section. |
+| 2026-12-29 | Security audit + fixes on branch `security-fixes`: WebSocket JWT auth + tenant check + origin check, stored-XSS fix (`textContent`), approved-only auto-assignment, customer edit limits + owner-only delete, audit for priority/escalation/unassign, login/signup rate limits, opt-in pagination (`?limit=`), prompt-injection rule in the AI prompt, safe on_commit comment broadcast, `authFetch` token refresh, owner removes agent (accounts migration 0005). 58 tests. Still open: Gemini free-tier quota (~20/day), held-out eval set, re-run `eval_triage` after the prompt change. |

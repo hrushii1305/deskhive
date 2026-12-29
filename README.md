@@ -34,10 +34,10 @@ The platform supports full multi-role onboarding: organizations self-register (t
 - **Immutable audit log** — every ticket state change (claim, auto-assignment, status change) is recorded in an append-only audit log capturing the actor, action, and old→new values. Entries are never modified or deleted.
 - **Asynchronous email notifications (Celery)** — ticket creation/assignment and agent join/approval events trigger background Celery tasks that send real emails (SMTP), so requests return immediately instead of blocking on delivery.
 - **Scheduled SLA escalation (Celery Beat)** — a scheduled task periodically finds stale (long-unresolved) tickets and escalates them.
-- **Real-time updates (WebSockets)** — Django Channels with a Redis channel layer pushes live ticket updates to connected clients over WebSockets. *(Runs locally; production deployment is on the roadmap.)*
+- **Real-time comments (WebSockets)** — Django Channels with a Redis channel layer pushes new comments live to everyone viewing a ticket. Connections are authenticated with the same JWT as the API and tenant-checked exactly like the REST endpoints.
 - **Full REST API** — complete CRUD for tickets plus a nested, security-hardened comment system.
 - **Interactive API docs** — auto-generated OpenAPI / Swagger UI (drf-spectacular).
-- **CI pipeline** — GitHub Actions runs the full test suite (36 tests) on every push.
+- **CI pipeline** — GitHub Actions runs the full test suite (58 tests) on every push.
 - **Styled web frontend** — a vanilla-JS UI: login, role-scoped ticket list, ticket detail with claim + comment thread, signup (role picker + org dropdown), pending-approval screen, owner approvals page, and role-aware navigation.
 
 ---
@@ -65,7 +65,11 @@ The platform supports full multi-role onboarding: organizations self-register (t
 - **Secure registration:** Public signup creates the User, Organization, and Member together inside a single atomic transaction, so a failure never leaves an orphaned account.
 - **Secure nested resources:** Comments live at `/api/tickets/<id>/comments/`. The parent ticket and the comment's author are derived server-side and validated against the org-scoped queryset — never trusted from the request body — preventing broken object-level authorization.
 - **Best-effort notifications:** Email tasks are dispatched but never block or fail the core request; a broker/SMTP outage cannot break a ticket creation or an approval.
-- **Auth split:** the REST API uses stateless JWT; WebSockets use session auth, because browsers can't easily attach a custom Authorization header to a WebSocket handshake.
+- **One identity for HTTP and WebSockets:** browsers can't add an `Authorization` header to a WebSocket handshake, so pages send the access token as `?token=`. A Channels middleware validates it with SimpleJWT, the consumer applies the same tenant/role rules as `get_queryset`, and an origin check refuses pages from other domains.
+- **Least privilege on tickets:** customers may edit only the title and description of their own tickets (not status or priority, so they can't jump the queue); only the organization owner can delete a ticket, because deletion also removes its audit history. Status, priority, escalation and unassignment changes are all audit-logged.
+- **Approved agents only:** auto-assignment considers only approved agents, so pending, rejected or removed agents never receive tickets or ticket emails. Owners remove agents with a soft status change (`removed`), returning their unfinished tickets to the queue; nothing is deleted.
+- **Rate limiting:** login (10/min) and the public signup endpoints (20/hour) use DRF's `ScopedRateThrottle` against password guessing and signup spam.
+- **XSS-safe frontend:** user-written text is inserted with `textContent`, never `innerHTML`. A shared `authFetch` helper refreshes an expired access token once and retries, so users aren't logged out every few minutes.
 - **12-factor config:** all secrets and environment-specific settings (SECRET_KEY, database, email credentials) come from environment variables — never hardcoded.
 
 ---
@@ -148,7 +152,7 @@ python manage.py triage_old_tickets --retry-failed  # also retry needs_review
 - **Server & static:** Daphne (ASGI) + WhiteNoise
 - **API docs:** drf-spectacular (OpenAPI / Swagger)
 - **CI:** GitHub Actions
-- **Testing:** pytest + pytest-django (36 tests, LLM mocked)
+- **Testing:** pytest + pytest-django (58 tests, LLM mocked)
 - **Deployment:** Railway
 
 ---
@@ -165,10 +169,11 @@ python manage.py triage_old_tickets --retry-failed  # also retry needs_review
 | `POST` | `/api/pending-agents/<id>/approve/` | Owner-only — approve a pending agent (org-scoped) |
 | `POST` | `/api/pending-agents/<id>/reject/` | Owner-only — reject a pending agent (org-scoped) |
 | `GET` | `/api/me/` | Current user's member info (role/status) for role-aware UI |
+| `POST` | `/api/members/<id>/remove/` | Owner-only — remove an agent from the org (soft, org-scoped); their open tickets return to the queue |
 | `POST` | `/api/token/` | Obtain JWT access + refresh tokens (login) |
 | `POST` | `/api/token/refresh/` | Refresh an expired access token |
-| `GET` `POST` | `/api/tickets/` | List org tickets / create a ticket |
-| `GET` `PUT` `PATCH` `DELETE` | `/api/tickets/<id>/` | Retrieve / update / delete a ticket |
+| `GET` `POST` | `/api/tickets/` | List org tickets (optional `?limit=&offset=` pagination, max 100) / create a ticket |
+| `GET` `PUT` `PATCH` `DELETE` | `/api/tickets/<id>/` | Retrieve / update (customers: title & description only) / delete (owner only) |
 | `POST` | `/api/tickets/<id>/claim/` | Claim an unassigned ticket (row-level locked) |
 | `GET` `POST` | `/api/tickets/<id>/comments/` | List / add comments on a ticket |
 | `GET` | `/api/docs/` | Interactive Swagger UI |
@@ -233,6 +238,8 @@ pytest
 Tests cover authentication, tenant isolation, RBAC, ticket claiming (200/409), the audit log, and the onboarding/approval workflow — including security cases (privilege-escalation guard, cross-org approval block, and the pending-agent access guard).
 
 AI triage tests replace the LLM with a mock (`unittest.mock.patch`), so they are instant, free and deterministic: success, failure → `needs_review`, idempotent re-runs, invalid model output, provider down, Gemini retry on 5xx, the backfill command, and the read-only API fields. A `conftest.py` fixture forces the local provider with no API key, so no test can call a real model.
+
+Security tests cover the WebSocket (no token, bad token, other organization, other customer, pending agent and foreign-origin connections are refused), customers' edit limits, owner-only deletes, approved-only auto-assignment, agent removal, login rate limiting, opt-in pagination, and audit entries for priority changes and escalations.
 
 ---
 

@@ -14,6 +14,7 @@ class Member(models.Model):
         ('pending', 'Pending'),      # agent has requested to join, awaiting owner approval
         ('approved', 'Approved'),    # active member
         ('rejected', 'Rejected'),    # owner declined the request
+        ('removed', 'Removed'),      # owner removed an agent (kept for history, not deleted)
     ]
 
     user = models.OneToOneField(

@@ -22,6 +22,7 @@
     <button id="addCommentBtn">Add comment</button>
     <p id="commentMessage"></p>
 
+    <script src="{% static 'js/api.js' %}"></script>
     <script>
         const token = localStorage.getItem("access");
         if (!token) {
@@ -33,7 +34,7 @@
 
         // Load the ticket's details
         async function loadTicket() {
-            const response = await fetch("/api/tickets/" + ticketId + "/", {
+            const response = await authFetch("/api/tickets/" + ticketId + "/", {
                 headers: { "Authorization": "Bearer " + token }
             });
             if (response.ok) {
@@ -48,12 +49,14 @@
                 document.getElementById("ticketTitle").textContent = "Could not load ticket.";
             }
         }
-        loadTicket();
+        // Open live comments only after the ticket loaded: by then authFetch has
+        // refreshed the access token if it had expired.
+        loadTicket().then(openLiveComments);
 
         // Show the Claim button ONLY for agents/owners (customers can't claim).
         // This is UX — the real security is the server-side role check on the claim endpoint.
         async function checkRole() {
-            const response = await fetch("/api/me/", {
+            const response = await authFetch("/api/me/", {
                 headers: { "Authorization": "Bearer " + token }
             });
             if (response.ok) {
@@ -69,7 +72,7 @@
         const claimBtn = document.getElementById("claimBtn");
         claimBtn.addEventListener("click", async function () {
             const claimMessage = document.getElementById("claimMessage");
-            const response = await fetch("/api/tickets/" + ticketId + "/claim/", {
+            const response = await authFetch("/api/tickets/" + ticketId + "/claim/", {
                 method: "POST",
                 headers: { "Authorization": "Bearer " + token }
             });
@@ -84,7 +87,7 @@
 
         // Load existing comments
         async function loadComments() {
-            const response = await fetch("/api/tickets/" + ticketId + "/comments/", {
+            const response = await authFetch("/api/tickets/" + ticketId + "/comments/", {
                 headers: { "Authorization": "Bearer " + token }
             });
             const commentList = document.getElementById("commentList");
@@ -109,7 +112,7 @@
         addCommentBtn.addEventListener("click", async function () {
             const body = document.getElementById("commentBody").value;
             const commentMessage = document.getElementById("commentMessage");
-            const response = await fetch("/api/tickets/" + ticketId + "/comments/", {
+            const response = await authFetch("/api/tickets/" + ticketId + "/comments/", {
                 method: "POST",
                 headers: {
                     "Authorization": "Bearer " + token,
@@ -128,27 +131,33 @@
         });
 
         // --- Real-time comments via WebSocket ---
-        // ws:// for http (local), wss:// for https (production)
-        const wsProtocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-        const socket = new WebSocket(
-            wsProtocol + "//" + window.location.host + "/ws/tickets/" + ticketId + "/"
-        );
+        // Browsers can't add an Authorization header to a WebSocket, so the
+        // access token goes in the URL. The server checks it, and checks that
+        // this ticket belongs to the user's organization, before accepting.
+        function openLiveComments() {
+            // ws:// for http (local), wss:// for https (production)
+            const wsProtocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+            const socket = new WebSocket(
+                wsProtocol + "//" + window.location.host + "/ws/tickets/" + ticketId +
+                "/?token=" + encodeURIComponent(localStorage.getItem("access"))
+            );
 
-        // When a comment arrives over the WebSocket, add it live
-        socket.onmessage = function (event) {
-            const data = JSON.parse(event.data);
-            const commentList = document.getElementById("commentList");
-            if (commentList.querySelector("em")) {
-                commentList.innerHTML = "";
-            }
-            const li = document.createElement("li");
-            li.textContent = data.author + ": " + data.body;
-            commentList.appendChild(li);
-        };
+            // When a comment arrives over the WebSocket, add it live
+            socket.onmessage = function (event) {
+                const data = JSON.parse(event.data);
+                const commentList = document.getElementById("commentList");
+                if (commentList.querySelector("em")) {
+                    commentList.innerHTML = "";
+                }
+                const li = document.createElement("li");
+                li.textContent = data.author + ": " + data.body;
+                commentList.appendChild(li);
+            };
 
-        socket.onclose = function () {
-            console.log("WebSocket closed");
-        };
+            socket.onclose = function () {
+                console.log("WebSocket closed");
+            };
+        }
 
         // Logout
         const logoutBtn = document.getElementById("logoutBtn");

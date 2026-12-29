@@ -79,8 +79,11 @@ def escalate_stale_tickets():
 
     count = 0
     for ticket in stale:
+        old_priority = ticket.priority
         ticket.priority = 'high'
         ticket.save(update_fields=['priority', 'updated_at'])
+        log_ticket_action(ticket, None, 'escalated',
+                          old_value=old_priority, new_value='high')
         count += 1
 
     return f"Escalated {count} ticket(s)"

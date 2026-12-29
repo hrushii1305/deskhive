@@ -14,6 +14,7 @@
     <p id="message"></p>
     <ul id="ticketList"></ul>
 
+    <script src="{% static 'js/api.js' %}"></script>
     <script>
         // Read the token we stored at login
         const token = localStorage.getItem("access");
@@ -25,7 +26,7 @@
 
         // Fetch the tickets, attaching the token to prove we're authenticated
         async function loadTickets() {
-            const response = await fetch("/api/tickets/", {
+            const response = await authFetch("/api/tickets/", {
                 method: "GET",
                 headers: {
                     "Authorization": "Bearer " + token
@@ -41,8 +42,14 @@
                     message.textContent = "No tickets yet.";
                 } else {
                     tickets.forEach(function (ticket) {
+                        // Build the link with textContent, never innerHTML:
+                        // ticket.title is typed by customers, and innerHTML would
+                        // run any <script>/<img onerror> hidden in it (stored XSS).
                         const li = document.createElement("li");
-                        li.innerHTML = '<a href="/tickets/' + ticket.id + '/">#' + ticket.id + ' — ' + ticket.title + ' [' + ticket.status + ']</a>';
+                        const link = document.createElement("a");
+                        link.href = "/tickets/" + ticket.id + "/";
+                        link.textContent = "#" + ticket.id + " — " + ticket.title + " [" + ticket.status + "]";
+                        li.appendChild(link);
                         ticketList.appendChild(li);
                     });
                 }
@@ -54,7 +61,7 @@
 
         // Show the Approvals link only for owners (role-aware UI)
         async function checkRole() {
-            const response = await fetch("/api/me/", {
+            const response = await authFetch("/api/me/", {
                 headers: { "Authorization": "Bearer " + token }
             });
             if (response.ok) {
